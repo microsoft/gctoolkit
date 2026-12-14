@@ -253,8 +253,14 @@ public class UnifiedGenerationalParser extends UnifiedGCLogParser implements Uni
         	// publish the event manually in this case. 
         	// This code should only be called if we also initialized the pauseEvent in the 
         	// same context.
-        	publish(buildPauseEvent(pauseEvent));
-        	pauseEvent = null;
+            // #477 - as in cpuBreakout(), a young collection that runs during a CMS concurrent
+            // phase is held back until that phase has been published.
+            if (inConcurrentPhase) {
+                cache.add(buildPauseEvent(pauseEvent));
+            } else {
+                publish(buildPauseEvent(pauseEvent));
+            }
+            pauseEvent = null;
         }
     }
 
@@ -292,8 +298,12 @@ public class UnifiedGenerationalParser extends UnifiedGCLogParser implements Uni
     }
 
     private void initialMarkSummary(GCLogTrace trace, String line) {
+        // #477 - with -Xlog:gc there is no "Pause Initial Mark" start line, so the event is created here
+        if (concurrentCyclePauseEvent == null)
+            initialMark(trace, line);
         concurrentCyclePauseEvent.setHeap(trace.getOccupancyBeforeAfterWithMemoryPoolSizeSummary(1));
         concurrentCyclePauseEvent .setDuration(trace.getDuration() / 1000.0d);
+        publishConcurrentCyclePauseEventIfNoCPUSummary();
     }
 
     private void concurrentPhaseStart(GCLogTrace trace, String line) {
@@ -311,6 +321,9 @@ public class UnifiedGenerationalParser extends UnifiedGCLogParser implements Uni
 
     private void concurrentPhaseEnd(GCLogTrace trace, String line) {
         concurrentEvent.setDuration(trace.getDuration() / 1000.0d);
+        // #477 - without CPU summaries (e.g. -Xlog:gc) nothing else will publish the phase
+        if (!diary.isPrintCPUTimes())
+            publishConcurrentEvent();
     }
 
     private void workerThreads(GCLogTrace trace, String line) {
@@ -330,8 +343,34 @@ public class UnifiedGenerationalParser extends UnifiedGCLogParser implements Uni
     }
 
     private void remarkSummary(GCLogTrace trace, String line) {
+        // #477 - with -Xlog:gc there is no "Pause Remark" start line, so the event is created here
+        if (concurrentCyclePauseEvent == null)
+            remark(trace, line);
         concurrentCyclePauseEvent.setHeap(trace.getOccupancyBeforeAfterWithMemoryPoolSizeSummary(1));
         concurrentCyclePauseEvent.setDuration(trace.getDuration() / 1000.0d);
+        publishConcurrentCyclePauseEventIfNoCPUSummary();
+    }
+
+    /**
+     * Initial Mark and Remark are normally published when their CPU summary is seen. If the log
+     * has no CPU summaries, publish them as soon as their summary line has been parsed.
+     */
+    private void publishConcurrentCyclePauseEventIfNoCPUSummary() {
+        if (!diary.isPrintCPUTimes()) {
+            publish(buildPauseEvent(concurrentCyclePauseEvent));
+            concurrentCyclePauseEvent = null;
+        }
+    }
+
+    /**
+     * Publish the completed concurrent phase, followed by any pause events that ran during it.
+     */
+    private void publishConcurrentEvent() {
+        publish(buildConcurrentPhase(concurrentEvent));
+        concurrentEvent = null;
+        inConcurrentPhase = false;
+        cache.forEach(this::publish);
+        cache.clear();
     }
 
     //Rescan \\(parallel\\)|Reference Processing|Weak Processing|ClassLoaderData|ProtectionDomainCacheTable|ResolvedMethodTable|Class Unloading|Scrub Symbol Table|Scrub String Table
@@ -462,11 +501,7 @@ public class UnifiedGenerationalParser extends UnifiedGCLogParser implements Uni
                 concurrentCyclePauseEvent = null;
             } else if ((concurrentEvent != null) && (concurrentEvent.getGcID() == gcid)) {
                 concurrentEvent.add(cpuSummary);
-                publish(buildConcurrentPhase(concurrentEvent));
-                concurrentEvent = null;
-                inConcurrentPhase = false;
-                cache.forEach(this::publish);
-                cache.clear();
+                publishConcurrentEvent();
             }
         }
     }
@@ -609,17 +644,21 @@ public class UnifiedGenerationalParser extends UnifiedGCLogParser implements Uni
     }
 
     private CMSConcurrentEvent buildConcurrentPhase(GenerationalForwardReference values) {
+        // #477 - logs without CPU summaries (e.g. -Xlog:gc) only report the elapsed time of the phase
+        CPUSummary cpuSummary = values.getCPUSummary();
+        double cpuTime = (cpuSummary == null) ? 0.0d : cpuSummary.getKernel() + cpuSummary.getUser();
+        double wallClockTime = (cpuSummary == null) ? values.getDuration() : cpuSummary.getWallClock();
         switch (values.getGarbageCollectionType()) {
             case Concurrent_Mark:
-                return new ConcurrentMark(values.getStartTime(), values.getDuration(), values.getCPUSummary().getKernel() + values.getCPUSummary().getUser(), values.getCPUSummary().getWallClock());
+                return new ConcurrentMark(values.getStartTime(), values.getDuration(), cpuTime, wallClockTime);
             case Concurrent_Preclean:
-                return new ConcurrentPreClean(values.getStartTime(), values.getDuration(), values.getCPUSummary().getKernel() + values.getCPUSummary().getUser(), values.getCPUSummary().getWallClock());
+                return new ConcurrentPreClean(values.getStartTime(), values.getDuration(), cpuTime, wallClockTime);
             case Abortable_Preclean:
-                return new AbortablePreClean(values.getStartTime(), values.getDuration(), values.getCPUSummary().getKernel() + values.getCPUSummary().getUser(), values.getCPUSummary().getWallClock(), false); //todo: if duration is ? 2 minutes, this should be true
+                return new AbortablePreClean(values.getStartTime(), values.getDuration(), cpuTime, wallClockTime, false); //todo: if duration is ? 2 minutes, this should be true
             case Concurrent_Sweep:
-                return new ConcurrentSweep(values.getStartTime(), values.getDuration(), values.getCPUSummary().getKernel() + values.getCPUSummary().getUser(), values.getCPUSummary().getWallClock());
+                return new ConcurrentSweep(values.getStartTime(), values.getDuration(), cpuTime, wallClockTime);
             case Concurrent_Reset:
-                return new ConcurrentReset(values.getStartTime(), values.getDuration(), values.getCPUSummary().getKernel() + values.getCPUSummary().getUser(), values.getCPUSummary().getWallClock());
+                return new ConcurrentReset(values.getStartTime(), values.getDuration(), cpuTime, wallClockTime);
             default:
                 LOGGER.warning(values.getGarbageCollectionType() + " is unrecognized");
         }

@@ -301,6 +301,72 @@ public class UnifiedGenerationalEventsTest extends ParserTest {
         }
     }
 
+    /**
+     * CMS with plain -Xlog:gc logging (#477): there are no gc,start, gc,phases or gc,cpu lines, so nothing
+     * triggers the CPU summary that normally completes and publishes each event.
+     * The lines are from a JDK 11 run with -XX:+UseConcMarkSweepGC -Xlog:gc:file=gc.log:time,uptime,level,tags.
+     */
+    @Test
+    public void testCMSCycleNoDetails() {
+        String[] lines = new String[]{
+                "[2026-12-14T23:36:21.727+0530][0.006s][info][gc] Using Concurrent Mark Sweep",
+                "[2026-12-14T23:36:21.798+0530][0.077s][info][gc] GC(5) Pause Young (Allocation Failure) 38M->25M(61M) 2.116ms",
+                "[2026-12-14T23:36:21.799+0530][0.078s][info][gc] GC(6) Pause Initial Mark 27M->27M(61M) 0.071ms",
+                "[2026-12-14T23:36:21.799+0530][0.078s][info][gc] GC(6) Concurrent Mark",
+                "[2026-12-14T23:36:21.803+0530][0.082s][info][gc] GC(7) Pause Young (Allocation Failure) 42M->30M(61M) 2.776ms",
+                "[2026-12-14T23:36:21.803+0530][0.083s][info][gc] GC(6) Concurrent Mark 4.912ms",
+                "[2026-12-14T23:36:21.803+0530][0.083s][info][gc] GC(6) Concurrent Preclean",
+                "[2026-12-14T23:36:21.804+0530][0.083s][info][gc] GC(6) Concurrent Preclean 0.254ms",
+                "[2026-12-14T23:36:21.804+0530][0.083s][info][gc] GC(6) Concurrent Abortable Preclean",
+                "[2026-12-14T23:36:21.806+0530][0.085s][info][gc] GC(8) Pause Young (Allocation Failure) 47M->34M(61M) 1.975ms",
+                "[2026-12-14T23:36:21.819+0530][0.098s][info][gc] GC(6) Concurrent Abortable Preclean 15.078ms",
+                "[2026-12-14T23:36:21.820+0530][0.099s][info][gc] GC(6) Pause Remark 43M->43M(61M) 0.572ms",
+                "[2026-12-14T23:36:21.820+0530][0.099s][info][gc] GC(6) Concurrent Sweep",
+                "[2026-12-14T23:36:21.820+0530][0.099s][info][gc] GC(6) Concurrent Sweep 0.691ms",
+                "[2026-12-14T23:36:21.820+0530][0.099s][info][gc] GC(6) Concurrent Reset",
+                "[2026-12-14T23:36:21.820+0530][0.100s][info][gc] GC(6) Concurrent Reset 0.109ms",
+                "[2026-12-14T23:36:21.831+0530][0.110s][info][gc] GC(13) Pause Young (Allocation Failure) 40M->27M(61M) 1.343ms"
+        };
+        List<JVMEvent> jvmEvents = feedParser(lines);
+        try {
+            assertEquals(11, jvmEvents.size());
+
+            ParNew young = (ParNew) jvmEvents.get(0);
+            assertMemoryPoolValues(young.getHeap(), 38 * 1024, 61 * 1024, 25 * 1024, 61 * 1024);
+
+            InitialMark initialMark = (InitialMark) jvmEvents.get(1);
+            assertMemoryPoolValues(initialMark.getHeap(), 27 * 1024, 61 * 1024, 27 * 1024, 61 * 1024);
+            assertEquals(71, Math.round(initialMark.getDuration() * 1000000.0d));
+
+            // GC(7) ran during the concurrent mark, so it is reported after it, as with CPU summaries
+            ConcurrentMark concurrentMark = (ConcurrentMark) jvmEvents.get(2);
+            assertEquals(4912, Math.round(concurrentMark.getDuration() * 1000000.0d));
+            // only the elapsed time is logged, there is no CPU time
+            assertEquals(4912, Math.round(concurrentMark.getWallClockTime() * 1000000.0d));
+            assertEquals(0.0d, concurrentMark.getCpuTime());
+            assertEquals(42 * 1024, ((ParNew) jvmEvents.get(3)).getHeap().getOccupancyBeforeCollection());
+
+            ConcurrentPreClean preClean = (ConcurrentPreClean) jvmEvents.get(4);
+            assertEquals(254, Math.round(preClean.getDuration() * 1000000.0d));
+            AbortablePreClean abortablePreClean = (AbortablePreClean) jvmEvents.get(5);
+            assertEquals(15078, Math.round(abortablePreClean.getDuration() * 1000000.0d));
+            assertEquals(47 * 1024, ((ParNew) jvmEvents.get(6)).getHeap().getOccupancyBeforeCollection());
+
+            CMSRemark remark = (CMSRemark) jvmEvents.get(7);
+            assertMemoryPoolValues(remark.getHeap(), 43 * 1024, 61 * 1024, 43 * 1024, 61 * 1024);
+            assertEquals(572, Math.round(remark.getDuration() * 1000000.0d));
+
+            ConcurrentSweep sweep = (ConcurrentSweep) jvmEvents.get(8);
+            assertEquals(691, Math.round(sweep.getDuration() * 1000000.0d));
+            ConcurrentReset reset = (ConcurrentReset) jvmEvents.get(9);
+            assertEquals(109, Math.round(reset.getDuration() * 1000000.0d));
+
+            assertEquals(40 * 1024, ((ParNew) jvmEvents.get(10)).getHeap().getOccupancyBeforeCollection());
+        } catch (ClassCastException cce) {
+            fail(cce.getMessage());
+        }
+    }
+
     @Test
     public void testDefNewCollection() {
         String[] lines = new String[]{
