@@ -5,6 +5,7 @@ package com.microsoft.gctoolkit.parser.jvm;
 import com.microsoft.gctoolkit.jvm.Diarizer;
 import com.microsoft.gctoolkit.jvm.Diary;
 import com.microsoft.gctoolkit.parser.unified.UnifiedLoggingLevel;
+import com.microsoft.gctoolkit.parser.unified.UnifiedLoggingTokens;
 import com.microsoft.gctoolkit.time.DateTimeStamp;
 
 import java.util.TreeSet;
@@ -24,6 +25,8 @@ public class UnifiedDiarizer implements Diarizer {
 
     private static final int CYCLES_TO_EXAMINE_BEFORE_GIVING_UP = 10;
     private static final int CYCLES_TO_EXAMINE_FOR_SAFEPOINT = 2;
+
+    private static final String JVM_ARGS = "jvm_args:";
 
     private int lineCount = MAXIMUM_LINES_TO_EXAMINE;
 
@@ -53,8 +56,7 @@ public class UnifiedDiarizer implements Diarizer {
 
     @Override
     public String getCommandLine() {
-        // TODO #147 extract command line from the log file
-        return "";
+        return diary.getCommandLine();
     }
 
     @Override
@@ -106,6 +108,12 @@ public class UnifiedDiarizer implements Diarizer {
         Decorators decorators = new Decorators(line);
         timeOfFirstEvent(decorators);
         extractTagsAndLevels(decorators);
+        if ("arguments".equals(decorators.getTags())) {
+            String message = UnifiedLoggingTokens.DECORATORS.matcher(line).replaceFirst("").stripLeading();
+            if (message.startsWith(JVM_ARGS)) {
+                diary.setCommandLine(message.substring(JVM_ARGS.length()).strip());
+            }
+        }
         // -Xlog:gc*,gc+ref=debug,gc+phases=debug,gc+age=trace,safepoint
         if (decorators.getLogLevel().isPresent()) {
             UnifiedLoggingLevel logLevel = decorators.getLogLevel().get();

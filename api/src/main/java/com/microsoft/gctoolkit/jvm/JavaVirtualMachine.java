@@ -72,8 +72,8 @@ public interface JavaVirtualMachine {
     boolean isCMS();
 
     /**
-     * Return the command line used to run the JVM, if available.
-     * @return The command line used to run the JVM, or {@code null}
+     * Return the JVM arguments recorded in the log, if available.
+     * @return The logged JVM arguments, or an empty string if unavailable
      */
     String getCommandLine();
 
